@@ -1517,11 +1517,9 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 
 	private ICallGateSubscriber<Vector3, float, float, Vector3?>? field_26;
 
-	private string field_27 = string.Empty;
+	private readonly LeaderFlagFilter leaderFlags = new();
 
 	private uint field_28;
-
-	private DateTime field_29 = DateTime.MinValue;
 
 	public Vector3? LastFlagPosition;
 
@@ -3307,13 +3305,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			uint arg2;
 			uint arg3;
 			Vector3 arg4;
-			string text2;
 			if (Method_85(arg0, out MapLinkPayload arg1))
 			{
 				arg2 = arg1.TerritoryType.RowId;
 				arg3 = arg1.Map.RowId;
 				arg4 = new Vector3((float)arg1.RawX / 1000f, 0f, (float)arg1.RawY / 1000f);
-				text2 = $"{arg2}|{arg3}|{arg1.RawX / 1000}|{arg1.RawY / 1000}";
 			}
 			else
 			{
@@ -3321,34 +3317,26 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				{
 					return;
 				}
-				text2 = $"{arg2}|{arg3}|{(int)arg4.X}|{(int)arg4.Z}";
 			}
 			Log.Debug($"自動狩獵跟車：已收到車頭座標 sender='{text}' kind={arg0.LogKind} territory={arg2} map={arg3} target={arg4}");
-			bool flag = DateTime.UtcNow - field_29 < TimeSpan.FromSeconds(60L);
-			if ((text2 == field_27) & flag)
+			bool fightingA = Condition[ConditionFlag.InCombat] && Method_116() == arg2 &&
+				TargetManager.Target is IBattleChara { CurrentHp: > 0 } target &&
+				Config.ARealmMarks.TryGetValue(GetCurrentTerritoryName(), out var marks) && marks != null &&
+				marks.Any(name => GlobalCommandPolicy.IsMark(target.Name.TextValue, name));
+			var decision = leaderFlags.Observe(arg2, arg3, arg4, Environment.TickCount64, fightingA);
+			switch (decision)
 			{
+			case FlagDecision.Invalid:
+				return;
+			case FlagDecision.Repeat:
 				PrintEcho("忽略60秒內重複地圖標記");
 				return;
-			}
-			field_27 = text2;
-			field_29 = DateTime.UtcNow;
-			if (flag && LastFlagPosition.HasValue)
-			{
-				float num = Vector2.Distance(new Vector2(LastFlagPosition.Value.X, LastFlagPosition.Value.Z), new Vector2(arg4.X, arg4.Z));
-				if (num < 50f)
-				{
-					PrintEcho($"忽略附近重複地圖標記（距上次{num:0.0}m）");
-					return;
-				}
-			}
-			if (Condition[ConditionFlag.InCombat] && LastFlagPosition.HasValue)
-			{
-				float num2 = Vector2.Distance(new Vector2(LastFlagPosition.Value.X, LastFlagPosition.Value.Z), new Vector2(arg4.X, arg4.Z));
-				if (num2 < 50f)
-				{
-					PrintEcho($"疑似誤觸座標（距目前{num2:0.0}m），不執行");
-					return;
-				}
+			case FlagDecision.Nearby:
+				PrintEcho("忽略距上次不足 5m 的重複標點");
+				return;
+			case FlagDecision.Protected:
+				PrintEcho("正在與A怪戰鬥，忽略附近標點");
+				return;
 			}
 			LastFlagPosition = arg4;
 			field_28 = arg2;
@@ -3358,7 +3346,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				PrintEcho("設定地圖地圖標記失敗");
 			}
 			ClearNavigationTravelRecovery();
-			Method_92(arg2, arg3, arg4);
+			Method_92(arg2, arg4, decision == FlagDecision.Correction);
 		}
 	}
 
@@ -3423,9 +3411,36 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		return true;
 	}
 
-	private void Method_92(uint arg0, uint arg1, Vector3 arg2)
+	private void Method_92(uint arg0, Vector3 arg2, bool correction)
 	{
-		if (Config.AutoTeleportToFlag && arg0 == Method_116() && ShouldSwitchLineOnSameMap(arg0))
+		// A newer report supersedes all queued leader destinations, including an
+		// instance switch in progress. Never restart the switch or its timeout.
+		field_32 = null;
+		field_34 = false;
+		pendingFlagTravel.Clear();
+		lock (field_42)
+		{
+			if (field_43.HasValue && field_43.Value.TerritoryType == arg0)
+			{
+				field_43 = new RecoveredType_3(arg0, arg2);
+				return;
+			}
+			field_43 = null;
+			field_44 = null;
+			field_45 = DateTime.MinValue;
+		}
+		if (correction && Method_116() == arg0 && !field_33 &&
+			!Method_133() && !Condition[ConditionFlag.Casting] && GetLocalPlayerPosition().HasValue)
+		{
+			// Replace only our own route. Method_157 joins the previous worker,
+			// drains outstanding pathfinding and resolves the new flag on the mesh.
+			bool active = IsNavigating;
+			Method_157(new RecoveredType_3(arg0, arg2), ResumeTarget.MapFlag);
+			if (active) ClearOldNavigationPath();
+			PrintEcho("車頭修正標點，從目前位置重新尋路");
+			return;
+		}
+		if (!correction && Config.AutoTeleportToFlag && arg0 == Method_116() && ShouldSwitchLineOnSameMap(arg0))
 		{
 			ResetInstanceKillCount();
 			Method_93(arg0, arg2);
@@ -5062,7 +5077,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		if (!Config.AutoTeleportToFlag && !await Framework.RunOnFrameworkThread(() => Method_116() == arg0.TerritoryType))
 		{
-			await Framework.RunOnFrameworkThread(() => DeferFlagUntilManualTravel(arg0.TerritoryType, arg0.Position));
+			await Framework.RunOnFrameworkThread(() =>
+			{
+				arg1.ThrowIfCancellationRequested();
+				DeferFlagUntilManualTravel(arg0.TerritoryType, arg0.Position);
+			});
 			return RecoveredType_10.field_130;
 		}
 		if (tuple.SameTerritory)
@@ -5220,7 +5239,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 						PrintEcho("啟動導航失敗: vnavmesh未就緒(等待載入超時)");
 						return;
 					}
-					if (!(await Framework.RunOnFrameworkThread(() => !Config.SetFlagOnNavigation || Method_126(arg0.TerritoryType, 0u, arg0.Position))))
+					if (!(await Framework.RunOnFrameworkThread(() =>
+					{
+						arg1.ThrowIfCancellationRequested();
+						return !Config.SetFlagOnNavigation || Method_126(arg0.TerritoryType, 0u, arg0.Position);
+					})))
 					{
 						PrintEcho("設定地圖地圖標記失敗");
 					}
@@ -5301,7 +5324,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					continue;
 				}
 				await SendNavigationCommand("/vnav stop", arg1);
-				string text = await Framework.RunOnFrameworkThread((Func<string>)Method_3);
+				string text = await Framework.RunOnFrameworkThread(() =>
+				{
+					arg1.ThrowIfCancellationRequested();
+					return Method_3();
+				});
 				if (!string.IsNullOrEmpty(text))
 				{
 					PrintEcho("已選中A怪: " + text);
@@ -6092,8 +6119,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		field_32 = null;
 		field_34 = false;
 		field_73 = null;
-		field_27 = string.Empty;
-		field_29 = DateTime.MinValue;
+		leaderFlags.Clear();
 		field_43 = null;
 		field_44 = null;
 		field_45 = DateTime.MinValue;

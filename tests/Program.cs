@@ -304,3 +304,43 @@ Check(global::AutomaticHunting.UI.Components.UiButton.Label.StartsWith("關閉�
     && global::AutomaticHunting.UI.Components.UiButton.Variant == global::AutomaticHunting.UI.Components.UiVariant.Danger
     && powerClicks == 1, "ON draws a stop button and one click invokes the shared switch once");
 Console.WriteLine("Passed " + assertions + " assertions including real command gating, owned-travel cleanup and power-button clicks.");
+
+var reports = new LeaderFlagFilter();
+FlagDecision Report(float x, long ms, bool combat = false, uint zone = 100, uint map = 20, float z = 0)
+    => reports.Observe(zone, map, new System.Numerics.Vector3(x, 0, z), ms, combat);
+Check(Report(0, 0) == FlagDecision.New && Report(35, 25000) == FlagDecision.Correction &&
+    Report(35, 40000) == FlagDecision.Repeat, "A -> corrected B -> repeated B");
+Check(Report(39, 84000) == FlagDecision.Nearby && Report(35, 85000) == FlagDecision.New,
+    "ignored nearby report cannot slide the 60s deadline");
+Check(Report(35, 144999) == FlagDecision.Repeat && Report(35, 145000) == FlagDecision.New,
+    "identical report expiry");
+reports.Clear();
+Check(Report(-0.5f, 0) == FlagDecision.New && Report(4.49f, 1) == FlagDecision.Nearby &&
+    Report(4.5f, 2) == FlagDecision.Correction, "fractional coordinates, no drift on rejection");
+Check(Report(7.5f, 3, z: 4) == FlagDecision.Correction, "exactly 5 on XZ diagonal");
+Check(Report(7.5f, 4, true, z: 44) == FlagDecision.Protected &&
+    Report(7.5f, 5, false, z: 44) == FlagDecision.Correction, "combat rejection must not consume correction");
+Check(Report(7.5f, 65000, true, z: 45) == FlagDecision.Protected &&
+    Report(7.5f, 65001, true, z: 94) == FlagDecision.New, "combat threshold survives ordinary cooldown");
+Check(Report(7.5f, 65002, true, map: 21, z: 94) == FlagDecision.New &&
+    Report(7.5f, 65003, true, zone: 101, map: 21, z: 94) == FlagDecision.New,
+    "same coordinates across map or territory cannot trigger combat protection");
+Check(Report(float.NaN, 65004) == FlagDecision.Invalid && Report(0, 65005, zone: 0) == FlagDecision.Invalid &&
+    Report(7.5f, 65006, zone: 101, map: 21, z: 94) == FlagDecision.Repeat, "invalid message cannot overwrite state");
+reports.Clear();
+Check(Report(7.5f, 65007, zone: 101, map: 21, z: 94) == FlagDecision.New, "stop clears history");
+foreach (var elapsed in new long[] { 0, 1, 25000, 59999, 60000, 120000 })
+foreach (var combat in new[] { false, true })
+foreach (var sameReportMap in new[] { false, true })
+for (int step = 0; step <= 600; ++step)
+{
+    reports.Clear();
+    Report(0, 1000);
+    var expected = !sameReportMap ? FlagDecision.New :
+        elapsed < 60000 && step == 0 ? FlagDecision.Repeat :
+        elapsed < 60000 && step < 50 ? FlagDecision.Nearby :
+        combat && step < 500 ? FlagDecision.Protected :
+        elapsed < 60000 && step < 500 ? FlagDecision.Correction : FlagDecision.New;
+    Check(Report(step / 10f, 1000 + elapsed, combat, map: sameReportMap ? 20u : 21u) == expected, "leader boundaries");
+}
+Console.WriteLine("Passed " + assertions + " assertions including leader corrections, clock, combat and map isolation.");
