@@ -558,9 +558,9 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				{
 					list.Add("Lifestream");
 				}
-				if (!IsPluginLoaded("vnavmesh"))
+				if (!NavigationAvailable)
 				{
-					list.Add("vnavmesh");
+					list.Add(NavigationName);
 				}
 				if (list.Count == 0)
 				{
@@ -925,7 +925,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 
 		internal void Method_310()
 		{
-			field_177.Method_179("/vnav stop");
+			field_177.ClearOldNavigationPath();
 		}
 
 		internal (bool Between, bool Foreign) Method_311()
@@ -1534,9 +1534,10 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 	private CancellationTokenSource? navigationRecoveryOwner;
 	private enum ResumeTarget { Normal, MapFlag, WorldPosition }
 
-	private bool StartRecoveredPath(ResumeTarget target, Vector3 position, CancellationToken token)
+	private bool StartRecoveredPath(ResumeTarget target, uint territory, Vector3 position, CancellationToken token)
 	{
 		token.ThrowIfCancellationRequested();
+		if (useMtr) return StartHuntPoint(position, target == ResumeTarget.MapFlag ? HuntGoal.MapFlag : HuntGoal.WorldPosition, token, territory);
 		if (!RecoveryMeshReady()) return false;
 		Vector3? endpoint = target == ResumeTarget.MapFlag
 			? PluginInterface.GetIpcSubscriber<Vector3, bool, float, Vector3?>("vnavmesh.Query.Mesh.PointOnFloor")
@@ -1544,13 +1545,6 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			: position;
 		return endpoint.HasValue && (field_25?.InvokeFunc(endpoint.Value, true) ?? false);
 	}
-
-	private Task SendNavigationCommand(string command, CancellationToken token) =>
-		Framework.RunOnFrameworkThread(() =>
-		{
-			token.ThrowIfCancellationRequested();
-			GlobalCommands.Process(command);
-		});
 
 	private ICallGateSubscriber<object>? recoveryPathStop;
 	private ICallGateSubscriber<bool>? recoveryPathfindInProgress;
@@ -2158,6 +2152,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		if (Config.Enabled) { Config.Enabled = false; ConfigService.Save(); }
 		GlobalCommands.AutomationAllowed = () => Config.AutomationEnabled && !automationSession.Token.IsCancellationRequested;
 		ECommonsMain.Init(PluginInterface, this);
+		InitializeNavigation();
 		InitializeTraditionalChinese();
 		if (Config.BlacklistedAetheryteIds.Add(175u))
 		{
@@ -2168,27 +2163,30 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		{
 			list.Add("Lifestream");
 		}
-		if (!IsPluginLoaded("vnavmesh"))
+		if (!NavigationAvailable)
 		{
-			list.Add("vnavmesh");
+			list.Add(NavigationName);
 		}
 		if (list.Count > 0)
 		{
 			Log.Warning("自動狩獵跟車：前置插件尚未就緒: " + string.Join(", ", list) + "（繼續初始化，就緒前相關功能降級）");
-			PrintEchoAlways("前置插件尚未載入: " + string.Join(", ", list) + "，5秒後複查提示");
+			PrintEchoAlways("前置插件尚未就緒: " + string.Join(", ", list) + "，5秒後複查提示");
 			Task.Run(async () =>
 			{
 				try
 				{
 					await Task.Delay(5000);
+					if (navigationDisposed) return;
+					await Framework.RunOnFrameworkThread(() => { if (!navigationDisposed) RefreshNavigation(); });
+					if (navigationDisposed) return;
 					List<string> list2 = new List<string>();
 					if (!IsPluginLoaded("Lifestream"))
 					{
 						list2.Add("Lifestream");
 					}
-					if (!IsPluginLoaded("vnavmesh"))
+					if (!NavigationAvailable)
 					{
-						list2.Add("vnavmesh");
+						list2.Add(NavigationName);
 					}
 					if (list2.Count == 0)
 					{
@@ -2196,7 +2194,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					}
 					else
 					{
-						PrintEchoAlways("前置插件仍未載入: " + string.Join(", ", list2) + "（相關功能不可用，見設定-前置插件）");
+						PrintEchoAlways("前置插件仍未就緒: " + string.Join(", ", list2) + "（相關功能不可用，見設定-前置插件）");
 					}
 				}
 				catch (Exception exception)
@@ -2209,7 +2207,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		{
 			HelpMessage = "自動狩獵跟車 - /auht help"
 		});
-		Method_44();
+
 		ChatGui.ChatMessage += Method_81;
 		Framework.Update += Method_57;
 		ClientState.TerritoryChanged += Method_59;
@@ -2269,6 +2267,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			CommandManager.RemoveHandler("/auht");
 			field_48.Dispose();
 			SetAutomationEnabled(false, notify: false);
+		DisposeNavigation();
 			automationSession.Dispose();
 			GlobalCommands.AutomationAllowed = () => false;
 			Theme.PopAll();
@@ -2319,6 +2318,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		if (enabled)
 		{
+			RefreshNavigation();
 			if (!automationSession.Start()) return;
 			Config.Enabled = true;
 		}
@@ -2562,7 +2562,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 	{
 		PrintEcho("狀態: " + (Config.Enabled ? "啟用" : "停用"));
 		PrintEcho("車頭: " + (string.IsNullOrWhiteSpace(Config.LeaderName) ? "未設定" : Config.LeaderName));
-		PrintEcho("導航: " + GetNavigationStageText());
+		PrintEcho("導航: " + NavigationName + (NavigationAvailable ? " 可用 / " : " 未就緒 / ") + GetNavigationStageText());
+		PrintMappingStatus();
 		PrintEcho($"傳送門檻: {Config.TeleportThreshold:0}m");
 	}
 
@@ -2628,6 +2629,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 
 	private void Method_57(IFramework arg0)
 	{
+		TickNavigation();
 		ConfigService.Tick();
 		GlobalCommands.ObserveTravelCompletion();
 		Method_146();
@@ -3434,9 +3436,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		{
 			// Replace only our own route. Method_157 joins the previous worker,
 			// drains outstanding pathfinding and resolves the new flag on the mesh.
-			bool active = IsNavigating;
+			if (IsNavigating) ClearOldNavigationPath();
 			Method_157(new RecoveredType_3(arg0, arg2), ResumeTarget.MapFlag);
-			if (active) ClearOldNavigationPath();
 			PrintEcho("車頭修正標點，從目前位置重新尋路");
 			return;
 		}
@@ -3812,7 +3813,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		LastFlagPosition = vector;
 		field_28 = field_174;
 		field_31 = await Framework.RunOnFrameworkThread(() => Method_127(field_174));
-		await Method_106(field_174, vector, arg2, arg0);
+		await RunAuxiliaryNavigation(arg0, owner => Method_106(field_174, vector, arg2, owner));
 	}
 
 	private async Task Method_105(uint arg0, uint arg1, Vector3 arg2, CancellationToken arg3)
@@ -3861,9 +3862,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 	}
 
-	private async Task Method_106(uint arg0, Vector3 arg1, string? arg2, CancellationToken parentToken)
+	private async Task Method_106(uint arg0, Vector3 arg1, string? arg2, CancellationTokenSource cancellationTokenSource)
 	{
-		CancellationTokenSource cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
 		try
 		{
 			CancellationToken token = cancellationTokenSource.Token;
@@ -3889,6 +3889,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				await Method_108(arg2, token);
 				await Task.Delay(3000, token);
 			}
+			await Framework.RunOnFrameworkThread(() => TrackNavigationTravel(cancellationTokenSource, arg3, false, ResumeTarget.Normal));
+			if (!await WaitForCleanNavigationPath(token, arg0)) return;
 			Method_196(RecoveredType_8.field_118, cancellationTokenSource);
 			if (!(await Method_182(token)))
 			{
@@ -3905,10 +3907,6 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		catch (Exception exception)
 		{
 			Log.Warning(exception, "自動狩獵跟車：跨服導航失敗");
-		}
-		finally
-		{
-			cancellationTokenSource.Dispose();
 		}
 	}
 
@@ -4193,10 +4191,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 
 	private async Task<bool> Method_124(uint arg0, CancellationToken arg1, bool requireFlagAutoTeleport)
 	{
-		await Framework.RunOnFrameworkThread(() =>
-		{
-			Method_179("/vnav stop");
-		});
+		await StopHuntPath(arg1);
 		DateTime field_183;
 		DateTime dateTime = (field_183 = DateTime.UtcNow);
 		DateTime dateTime2 = dateTime.AddSeconds(10.0);
@@ -4839,32 +4834,45 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 	}
 
-	private bool RecoveryMeshReady()
+	private bool RecoveryMeshReady(uint territory = 0)
 	{
-		try { return field_24?.InvokeFunc() ?? false; }
+		try
+		{
+			if (!NavigationAvailable) return false;
+			if (!useMtr) return field_24?.InvokeFunc() ?? false;
+			uint current = Method_116();
+			return flight.Ready(territory == 0 ? current : territory, current, Config.UseFlightNavigation);
+		}
 		catch { return false; }
 	}
 
 	private bool PreviousPathfindInProgress()
 	{
+		if (useMtr) return flight.Pending;
 		try { return recoveryPathfindInProgress?.InvokeFunc() ?? true; }
 		catch { return true; }
 	}
 
 	private void ClearOldNavigationPath()
 	{
+		if (useMtr)
+		{
+			try { _ = flight.Stop(); }
+			catch (Exception ex) { Log.Warning(ex, "MTR 停止導航失敗"); }
+			return;
+		}
 		if (!IsPluginLoaded("vnavmesh")) return;
 		try
 		{
 			if (recoveryPathStop != null) recoveryPathStop.InvokeAction();
-			else Method_179("/vnav stop");
+			else GlobalCommands.Process("/vnav stop");
 		}
-		catch { Method_179("/vnav stop"); }
+		catch { GlobalCommands.Process("/vnav stop"); }
 	}
 
-	private async Task<bool> WaitForCleanNavigationPath(CancellationToken token)
+	private async Task<bool> WaitForCleanNavigationPath(CancellationToken token, uint territory)
 	{
-		if (!await Method_181(token)) return false;
+		if (!await Method_181(token, territory)) return false;
 		DateTime until = DateTime.UtcNow.AddSeconds(30);
 		while (DateTime.UtcNow < until)
 		{
@@ -4895,7 +4903,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			bool between = Condition[ConditionFlag.BetweenAreas] || Condition[ConditionFlag.BetweenAreas51];
 			bool workerRunning = IsNavigating;
 			bool ready = wasWaiting && !workerRunning && hasPlayer && !Method_133() && !Condition[ConditionFlag.Casting]
-				&& RecoveryMeshReady();
+				&& RecoveryReadyForRestart(navigationTravelRecovery.DestinationTerritory);
 			uint currentTerritory = Method_116();
 			bool checkOldQuery = wasWaiting || between || !hasPlayer || currentTerritory != navigationTravelRecovery.DestinationTerritory;
 			step = navigationTravelRecovery.Observe(currentTerritory, between, hasPlayer, ready,
@@ -4928,7 +4936,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		{
 			field_54?.Cancel();
 		}
-		_ = Method_195();
+		ClearOldNavigationPath();
 		field_32 = null;
 		field_34 = false;
 		field_43 = null;
@@ -5023,7 +5031,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			}
 			token.ThrowIfCancellationRequested();
 			await Framework.RunOnFrameworkThread(() => TrackNavigationTravel(arg1, arg0, manualFlag: false, resumeTarget: resumeTarget));
-			if (!await WaitForCleanNavigationPath(token)) return;
+			if (!await WaitForCleanNavigationPath(token, arg0.TerritoryType)) return;
 			Method_196(RecoveredType_8.field_118, arg1);
 			if (!(await Method_182(token)))
 			{
@@ -5046,6 +5054,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		finally
 		{
+			await ReleaseFlight(arg1.Token);
 			lock (field_53)
 			{
 				if (field_54 == arg1)
@@ -5220,23 +5229,21 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					flag2 = await Framework.RunOnFrameworkThread(() =>
 					{
 						arg1.ThrowIfCancellationRequested();
-						Vector3 valueOrDefault = Method_118(field_209).GetValueOrDefault(field_209);
-						ICallGateSubscriber<bool>? callGateSubscriber = field_24;
-						return callGateSubscriber != null && callGateSubscriber.InvokeFunc() && (field_25?.InvokeFunc(valueOrDefault, arg2: true) ?? false);
+						return StartHuntPoint(field_209, HuntGoal.Landing, arg1, arg0.TerritoryType);
 					});
 				}
 				else if (resumeTarget != ResumeTarget.Normal)
 				{
 					flag2 = await Framework.RunOnFrameworkThread(() =>
 					{
-						return StartRecoveredPath(resumeTarget, arg0.Position, arg1);
+						return StartRecoveredPath(resumeTarget, arg0.TerritoryType, arg0.Position, arg1);
 					});
 				}
 				else
 				{
-					if (!(await Method_181(arg1)))
+					if (!await Method_181(arg1, arg0.TerritoryType))
 					{
-						PrintEcho("啟動導航失敗: vnavmesh未就緒(等待載入超時)");
+						PrintEcho("啟動導航失敗: " + NavigationName + " 未就緒(等待載入超時)");
 						return;
 					}
 					if (!(await Framework.RunOnFrameworkThread(() =>
@@ -5248,9 +5255,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 						PrintEcho("設定地圖地圖標記失敗");
 					}
 					await Task.Delay(150, arg1);
-					await SendNavigationCommand("/vnav flyflag", arg1);
-					PrintEcho("開始導航: /vnav flyflag");
-					flag2 = true;
+					flag2 = await FlyToHuntFlag(arg0.TerritoryType, arg0.Position, arg1);
 				}
 				if (flag2)
 				{
@@ -5264,7 +5269,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			}
 			if (!flag2)
 			{
-				PrintEcho("導航失敗: vnavmesh未就緒或無法規劃路徑");
+				PrintEcho("導航失敗: " + NavigationName + " 未就緒或無法規劃路徑");
 				return;
 			}
 			PrintEcho(flag ? "導航已開始(前往A怪真實座標)" : "導航已開始(前往標點)");
@@ -5274,7 +5279,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			for (int j = 0; j < 240; j++)
 			{
 				await Task.Delay(500, arg1);
-				Vector3? vector = await Framework.RunOnFrameworkThread((Func<Vector3?>)GetLocalPlayerPosition);
+				Vector3? vector = await Framework.RunOnFrameworkThread(() => NavigationPosition(arg1));
 				if (!vector.HasValue)
 				{
 					continue;
@@ -5290,7 +5295,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					RecoveredType_4? recoveredType_ = await Framework.RunOnFrameworkThread((Func<RecoveredType_4?>)Method_2);
 					if (recoveredType_.HasValue)
 					{
-						await SendNavigationCommand("/vnav stop", arg1);
+						await StopHuntPath(arg1);
 						field_209 = recoveredType_.Value.Position + Method_114(recoveredType_.Value.Position);
 						await Framework.RunOnFrameworkThread(() => UpdateNavigationTravelDestination(arg2, field_209));
 						flag3 = true;
@@ -5302,7 +5307,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 						RecoveredType_5? recoveredType_2 = await Framework.RunOnFrameworkThread((Func<RecoveredType_5?>)Method_202);
 						if (recoveredType_2.HasValue)
 						{
-							await SendNavigationCommand("/vnav stop", arg1);
+							await StopHuntPath(arg1);
 							PrintEcho($"未發現A怪，發現S怪: {recoveredType_2.Value.Name} 血量{recoveredType_2.Value.HpPercent:0.0}%，開始懸停監控");
 							await Method_165(recoveredType_2.Value, arg2, arg1);
 							return;
@@ -5311,7 +5316,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					switch (arrivalSearch.Observe(num2, DateTime.UtcNow))
 					{
 					case AMarkArrivalState.BeginWait:
-						await SendNavigationCommand("/vnav stop", arg1);
+						await StopHuntPath(arg1);
 						PrintEcho("已到達標點，繼續搜尋附近 A 怪（最多等待 5 秒）");
 						break;
 					case AMarkArrivalState.Expired:
@@ -5319,11 +5324,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 						return;
 					}
 				}
-				if (!flag || !(num2 < 3f))
+				if (!flag || !(num2 < 3f) || (landingMode && !HuntFlight.AtHeight(useMtr, vector.Value, field_209)))
 				{
 					continue;
 				}
-				await SendNavigationCommand("/vnav stop", arg1);
+				await StopHuntPath(arg1);
 				string text = await Framework.RunOnFrameworkThread(() =>
 				{
 					arg1.ThrowIfCancellationRequested();
@@ -5356,12 +5361,12 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			}
 			if (!flag && !flag3)
 			{
-				await SendNavigationCommand("/vnav stop", arg1);
+				await StopHuntPath(arg1);
 				PrintEcho("120秒未接近標點，導航結束");
 				return;
 			}
 		}
-		await SendNavigationCommand("/vnav stop", arg1);
+		await StopHuntPath(arg1);
 		PrintEcho("120秒未到達A怪落點，導航結束");
 	}
 
@@ -5372,7 +5377,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		{
 			Method_196(RecoveredType_8.field_121, arg1);
 			BeginSMonitor(arg0.Name, "前往S怪", arg0.HpPercent, Config.SHpThreshold);
-			Vector3 field_213 = new Vector3(arg0.Position.X, arg0.Position.Y + Config.SHoverHeight, arg0.Position.Z);
+			float hoverHeight = useMtr && !Config.UseFlightNavigation ? 0f : Config.SHoverHeight;
+			Vector3 field_213 = new Vector3(arg0.Position.X, arg0.Position.Y + hoverHeight, arg0.Position.Z);
 			await Framework.RunOnFrameworkThread(() => UpdateNavigationTravelDestination(arg1, field_213));
 			bool flag = false;
 			for (int i = 1; i <= 2; i++)
@@ -5380,10 +5386,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				flag = await Framework.RunOnFrameworkThread(() =>
 				{
 					arg2.ThrowIfCancellationRequested();
-					Vector3? vector2 = Method_118(field_213);
-					Vector3 arg3 = (vector2.HasValue ? new Vector3(vector2.Value.X, field_213.Y, vector2.Value.Z) : field_213);
-					ICallGateSubscriber<bool>? callGateSubscriber = field_24;
-					return callGateSubscriber != null && callGateSubscriber.InvokeFunc() && (field_25?.InvokeFunc(arg3, arg2: true) ?? false);
+					return StartHuntPoint(field_213, HuntGoal.Hover, arg2);
 				});
 				if (flag)
 				{
@@ -5397,15 +5400,15 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			}
 			if (!flag)
 			{
-				PrintEcho("S怪導航失敗: vnavmesh未就緒或無法規劃路徑");
+				PrintEcho("S怪導航失敗: " + NavigationName + " 未就緒或無法規劃路徑");
 				FinishSMonitor("尋路失敗");
 				return;
 			}
-			PrintEcho($"S怪導航已開始(懸停高度{Config.SHoverHeight:0}m)，懸停期間監控血量...");
+			PrintEcho($"S怪導航已開始(目標高度{hoverHeight:0}m)，接近後監控血量...");
 			for (int i = 0; i < 120; i++)
 			{
 				await Task.Delay(500, arg2);
-				Vector3? vector = await Framework.RunOnFrameworkThread((Func<Vector3?>)GetLocalPlayerPosition);
+				Vector3? vector = await Framework.RunOnFrameworkThread(() => NavigationPosition(arg2));
 				if (!vector.HasValue)
 				{
 					continue;
@@ -5427,12 +5430,12 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					FinishSMonitor("已開怪");
 					return;
 				}
-				if (!(num <= Config.SHoverDistance))
+				if (!(num <= Config.SHoverDistance) || !HuntFlight.AtHeight(useMtr, vector.Value, field_213))
 				{
 					continue;
 				}
-				await SendNavigationCommand("/vnav stop", arg2);
-				string text = await Framework.RunOnFrameworkThread(() => Method_204(field_216.Value));
+				await StopHuntPath(arg2);
+				string text = await Framework.RunOnFrameworkThread(() => { arg2.ThrowIfCancellationRequested(); return Method_204(field_216.Value); });
 				PrintEcho($"已懸停到S怪附近({num:0.0}m)，已選中S怪:{text ?? field_216.Value.Name}，目前血量:{field_216.Value.HpPercent:0.0}%，等待血量降至{Config.SHpThreshold:0}%");
 				float num2 = -1f;
 				float num3 = 0f;
@@ -5447,7 +5450,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 					num4 += 0.5f;
 					(int kind, float hp, Vector3 pos, Vector3? player, bool isS) tuple = await Framework.RunOnFrameworkThread(() =>
 					{
-						Vector3? localPlayerPosition = GetLocalPlayerPosition();
+						Vector3? localPlayerPosition = NavigationPosition(arg2);
 						if (TargetManager.Target is IBattleChara { MaxHp: >0u, CurrentHp: >0u } battleChara)
 						{
 							return (kind: 1, hp: (float)battleChara.CurrentHp / (float)battleChara.MaxHp * 100f, pos: battleChara.Position, player: localPlayerPosition, isS: Method_203(battleChara.Name.TextValue));
@@ -5481,14 +5484,12 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 						float num6 = ((tuple.player.HasValue && tuple.isS) ? Method_197(tuple.player.Value, tuple.pos) : 0f);
 						if (num6 > Config.SHoverDistance + 5f && (DateTime.UtcNow - dateTime).TotalSeconds >= 3.0)
 						{
-							Vector3 field_218 = new Vector3(tuple.pos.X, tuple.pos.Y + Config.SHoverHeight, tuple.pos.Z);
+						Vector3 field_218 = new Vector3(tuple.pos.X, tuple.pos.Y + hoverHeight, tuple.pos.Z);
+							if (useMtr) await StopHuntPath(arg2);
 							bool flag3 = await Framework.RunOnFrameworkThread(() =>
 							{
 								arg2.ThrowIfCancellationRequested();
-								Vector3? vector2 = Method_118(field_218);
-								Vector3 arg3 = (vector2.HasValue ? new Vector3(vector2.Value.X, field_218.Y, vector2.Value.Z) : field_218);
-								ICallGateSubscriber<bool>? callGateSubscriber = field_24;
-								return callGateSubscriber != null && callGateSubscriber.InvokeFunc() && (field_25?.InvokeFunc(arg3, arg2: true) ?? false);
+								return StartHuntPoint(field_218, HuntGoal.Hover, arg2);
 							});
 							dateTime = DateTime.UtcNow;
 							if (flag3 && (DateTime.UtcNow - dateTime2).TotalSeconds >= 10.0)
@@ -5549,13 +5550,14 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		finally
 		{
+			FinishSMonitor(arg2.IsCancellationRequested ? "已停止" : "監控結束");
 			field_33 = false;
 		}
 	}
 
 	private async Task Method_166(RecoveredType_5 arg0, float arg1, CancellationToken arg2)
 	{
-		await SendNavigationCommand("/vnav stop", arg2);
+		await StopHuntPath(arg2);
 		SMonitorStatus sMonitor = SMonitor;
 		if (sMonitor != null)
 		{
@@ -5583,7 +5585,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		string value = ((Method_114(arg0.Position) == Vector3.Zero) ? "" : "（含落點偏移）");
 		PrintEcho($"S怪血量{arg1:0.0}%≤{Config.SHpThreshold:0}%，尋路開怪: 前往 {arg0.Name} 座標{value}");
 		bool flag = await Method_169(arg0, arg2);
-		await SendNavigationCommand("/vnav stop", arg2);
+		await StopHuntPath(arg2);
 		if (!flag)
 		{
 			PrintEcho("尋路開怪: 未到達S怪座標(失敗/超時)，原地下坐騎開怪");
@@ -5607,7 +5609,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			{
 				return true;
 			}
-			await Framework.RunOnFrameworkThread((Func<bool>)UseDismount);
+			await Framework.RunOnFrameworkThread(() => { arg0.ThrowIfCancellationRequested(); return UseDismount(); });
 			await Task.Delay(500, arg0);
 		}
 		return !(await Framework.RunOnFrameworkThread(() => Condition[ConditionFlag.Mounted]));
@@ -5617,7 +5619,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 	{
 		for (int i = 0; i < 5; i++)
 		{
-			ExecuteDashSkill();
+			ExecuteDashSkill(arg0);
 			await Task.Delay(500, arg0);
 		}
 	}
@@ -5647,7 +5649,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				await Task.Delay(500, arg1);
 				(Vector3?, Vector3?) tuple = await Framework.RunOnFrameworkThread(() =>
 				{
-					Vector3? localPlayerPosition = GetLocalPlayerPosition();
+					Vector3? localPlayerPosition = NavigationPosition(arg1);
 					Vector3? item = (Method_171(field_221, arg1: false, out var arg2) ? new Vector3?(arg2) : ((Vector3?)null));
 					return (player: localPlayerPosition, mob: item);
 				});
@@ -5668,7 +5670,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				num = 0f;
 				field_221 = tuple.Item2.Value;
 				Vector3 vector2 = tuple.Item2.Value + Method_114(tuple.Item2.Value);
-				if (Method_197(tuple.Item1.Value, vector2) <= 3f)
+				if (Method_197(tuple.Item1.Value, vector2) <= 3f && HuntFlight.AtHeight(useMtr, tuple.Item1.Value, vector2))
 				{
 					return true;
 				}
@@ -5696,6 +5698,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 
 	private async Task<Vector3?> Method_170(Vector3 arg0, bool arg1, CancellationToken token = default)
 	{
+		if (useMtr) await StopHuntPath(token);
 		return await Framework.RunOnFrameworkThread(() =>
 		{
 			token.ThrowIfCancellationRequested();
@@ -5704,17 +5707,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				return (Vector3?)null;
 			}
 			Vector3 vector = arg2 + Method_114(arg2);
-			Vector3 arg3 = Method_118(vector) ?? vector;
-			ICallGateSubscriber<bool>? callGateSubscriber = field_24;
-			if (callGateSubscriber != null && callGateSubscriber.InvokeFunc())
-			{
-				ICallGateSubscriber<Vector3, bool, bool>? callGateSubscriber2 = field_25;
-				if (callGateSubscriber2 != null && callGateSubscriber2.InvokeFunc(arg3, arg2: true))
-				{
-					return vector;
-				}
-			}
-			return (Vector3?)null;
+			return StartHuntPoint(vector, HuntGoal.Landing, token) ? vector : (Vector3?)null;
 		});
 	}
 
@@ -5738,12 +5731,12 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 	public void StartTargetHpMonitor()
 	{
 		if (!Config.AutomationEnabled) { PrintEcho("請先啟動插件"); return; }
-		_ = Method_177();
+		_ = RunAuxiliaryNavigation(automationSession.Token, owner => Method_177(owner.Token));
 	}
 
 	public void LoadDrPresets()
 	{
-		PrintEcho("國際服 前置：Lifestream " + (IsPluginLoaded("Lifestream") ? "已載入" : "未載入") + "；vnavmesh " + (IsPluginLoaded("vnavmesh") ? "已載入" : "未載入"));
+		PrintEcho("國際服 前置: Lifestream " + (IsPluginLoaded("Lifestream") ? "已載入" : "未載入") + " / " + NavigationName + (NavigationAvailable ? " 可用" : " 未就緒"));
 	}
 
 	public void LoadFastInstanceSwitch()
@@ -5787,9 +5780,8 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		PluginInterface.SavePluginConfig(Config);
 	}
 
-	private async Task Method_177()
+	private async Task Method_177(CancellationToken token)
 	{
-		CancellationToken token = automationSession.Token;
 		_ = 1;
 		try
 		{
@@ -5852,7 +5844,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			await Method_166(arg3, arg2, token);
 			FinishSMonitor("已開怪");
 		}
-		catch (OperationCanceledException) { }
+		catch (OperationCanceledException) { FinishSMonitor("已停止"); }
 		catch (Exception exception)
 		{
 			Log.Warning(exception, "自動狩獵跟車：監控目標血量失敗");
@@ -5860,10 +5852,11 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 	}
 
-	public void ExecuteDashSkill()
+	public void ExecuteDashSkill() => ExecuteDashSkill(automationSession.Token);
+
+	private void ExecuteDashSkill(CancellationToken token)
 	{
 		if (!Config.AutomationEnabled) { PrintEcho("請先啟動插件"); return; }
-		CancellationToken token = automationSession.Token;
 		string field_228 = Config.SDashCommand?.Trim() ?? string.Empty;
 		if (string.IsNullOrWhiteSpace(field_228))
 		{
@@ -5893,23 +5886,6 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			catch (Exception exception)
 			{
 				Log.Warning(exception, "自動狩獵跟車：執行突進技能失敗 " + field_228);
-			}
-		});
-	}
-
-	private void Method_179(string arg0)
-	{
-		CancellationToken token = automationSession.Token;
-		Framework.RunOnFrameworkThread(() =>
-		{
-			if (token.IsCancellationRequested && arg0 != "/vnav stop") return;
-			try
-			{
-				GlobalCommands.Process(arg0);
-			}
-			catch (Exception exception)
-			{
-				Log.Warning(exception, "自動狩獵跟車：執行命令失敗 " + arg0);
 			}
 		});
 	}
@@ -5955,16 +5931,22 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		return false;
 	}
 
-	private async Task<bool> Method_181(CancellationToken arg0)
+	private async Task<bool> Method_181(CancellationToken arg0, uint territory)
 	{
+		if (!NavigationAvailable)
+		{
+			PrintEcho(NavigationName + " 未就緒，已停止本次導航");
+			return false;
+		}
 		for (int i = 0; i < 60; i++)
 		{
-			if (await Framework.RunOnFrameworkThread(() => field_24?.InvokeFunc() ?? false))
+			if (await Framework.RunOnFrameworkThread(() => RecoveryMeshReady(territory)))
 			{
 				return true;
 			}
 			await Task.Delay(500, arg0);
 		}
+		PrintEcho(NavigationName + " 等待目標地圖的尋路資料逾時");
 		return false;
 	}
 
@@ -6004,7 +5986,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		PrintEcho("召喚坐騎...");
 		for (int num = 1; num <= 5; num++)
 		{
-			if (await Framework.RunOnFrameworkThread(() => (Config.SelectedMountId != 0) ? Method_198(Config.SelectedMountId) : Method_199()))
+			if (await Framework.RunOnFrameworkThread(() => { arg0.ThrowIfCancellationRequested(); return (Config.SelectedMountId != 0) ? Method_198(Config.SelectedMountId) : Method_199(); }))
 			{
 				await Task.Delay(100, arg0);
 				if (await Framework.RunOnFrameworkThread((Func<bool>)Method_183))
@@ -6105,7 +6087,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			field_56 = RecoveredType_8.field_116;
 			cancellationTokenSource?.Cancel();
 		}
-		if (stopPath) Method_195();
+		if (stopPath && !navigationDisposed) ClearOldNavigationPath();
 		Method_188();
 	}
 
@@ -6136,7 +6118,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		else if (!Method_190(out arg, out arg2, out arg3))
 		{
-			PrintEcho("目前沒有 地圖標記 或 vnav 未就緒");
+			PrintEcho("目前沒有有效的地圖標記");
 		}
 		else
 		{
@@ -6161,6 +6143,13 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		uint territoryId = flagMapMarker.TerritoryId;
 		uint mapId = flagMapMarker.MapId;
+		if (useMtr)
+		{
+			arg0 = territoryId;
+			arg1 = mapId;
+			arg2 = new Vector3(flagMapMarker.XFloat, 0f, flagMapMarker.YFloat);
+			return float.IsFinite(arg2.X) && float.IsFinite(arg2.Z);
+		}
 		int rawX = (int)(flagMapMarker.XFloat * 1000f);
 		int rawY = (int)(flagMapMarker.YFloat * 1000f);
 		MapLinkPayload mapLinkPayload = new MapLinkPayload(territoryId, mapId, rawX, rawY);
@@ -6231,7 +6220,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			}
 			token.ThrowIfCancellationRequested();
 			await Framework.RunOnFrameworkThread(() => TrackNavigationTravel(arg2, arg3, manualFlag: true, resumeTarget: resumeTarget));
-			if (!await WaitForCleanNavigationPath(token)) return;
+			if (!await WaitForCleanNavigationPath(token, arg0)) return;
 			Method_196(RecoveredType_8.field_118, arg2);
 			if (!(await Method_182(token)))
 			{
@@ -6239,9 +6228,9 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				return;
 			}
 			await Task.Delay(100, token);
-			if (!(await Method_181(token)))
+			if (!await Method_181(token, arg0))
 			{
-				PrintEcho("啟動導航失敗: vnavmesh未就緒");
+				PrintEcho("啟動導航失敗: " + NavigationName + " 未就緒");
 				return;
 			}
 			Method_196(RecoveredType_8.field_119, arg2);
@@ -6249,14 +6238,17 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			{
 				bool started = await Framework.RunOnFrameworkThread(() =>
 				{
-					return StartRecoveredPath(resumeTarget, arg1, token);
+					return StartRecoveredPath(resumeTarget, arg0, arg1, token);
 				});
 				if (!started) { PrintEcho("傳送後重新尋路失敗，已停止導航"); return; }
 			}
 			else
 			{
-				PrintEcho("開始導航: /vnav flyflag");
-				await SendNavigationCommand("/vnav flyflag", token);
+				if (!await FlyToHuntFlag(arg0, arg1, token))
+				{
+					PrintEcho("無法飛往標點，請確認飛行條件、落點及其他導航工作");
+					return;
+				}
 			}
 			await Method_193(arg1, arg2, token);
 		}
@@ -6271,6 +6263,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		finally
 		{
+			await ReleaseFlight(arg2.Token);
 			lock (field_53)
 			{
 				if (field_54 == arg2)
@@ -6292,7 +6285,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		for (int i = 0; i < 240; i++)
 		{
 			await Task.Delay(500, arg2);
-			Vector3? vector = await Framework.RunOnFrameworkThread((Func<Vector3?>)GetLocalPlayerPosition);
+			Vector3? vector = await Framework.RunOnFrameworkThread(() => NavigationPosition(arg2));
 			if (!vector.HasValue)
 			{
 				continue;
@@ -6305,7 +6298,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			RecoveredType_4? recoveredType_ = await Framework.RunOnFrameworkThread((Func<RecoveredType_4?>)Method_2);
 			if (recoveredType_.HasValue)
 			{
-				await SendNavigationCommand("/vnav stop", arg2);
+				await StopHuntPath(arg2);
 				PrintEcho("發現A怪: " + recoveredType_.Value.Name + "，切換到真實座標");
 				await Method_194(recoveredType_.Value.Position, landingMode, arg1, arg2);
 				return;
@@ -6315,7 +6308,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				RecoveredType_5? recoveredType_2 = await Framework.RunOnFrameworkThread((Func<RecoveredType_5?>)Method_202);
 				if (recoveredType_2.HasValue)
 				{
-					await SendNavigationCommand("/vnav stop", arg2);
+					await StopHuntPath(arg2);
 					PrintEcho($"未發現A怪，發現S怪: {recoveredType_2.Value.Name} 血量{recoveredType_2.Value.HpPercent:0.0}%，開始懸停監控");
 					await Method_165(recoveredType_2.Value, arg1, arg2);
 					return;
@@ -6324,7 +6317,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			switch (arrivalSearch.Observe(num, DateTime.UtcNow))
 			{
 			case AMarkArrivalState.BeginWait:
-				await SendNavigationCommand("/vnav stop", arg2);
+				await StopHuntPath(arg2);
 				PrintEcho("已到達標點，繼續搜尋附近 A 怪（最多等待 5 秒）");
 				break;
 			case AMarkArrivalState.Expired:
@@ -6332,7 +6325,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 				return;
 			}
 		}
-		await SendNavigationCommand("/vnav stop", arg2);
+		await StopHuntPath(arg2);
 		PrintEcho("到達地圖標記附近未發現A怪");
 	}
 
@@ -6347,9 +6340,7 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			flag = await Framework.RunOnFrameworkThread(() =>
 			{
 				arg3.ThrowIfCancellationRequested();
-				Vector3 valueOrDefault = Method_118(field_241).GetValueOrDefault(field_241);
-				ICallGateSubscriber<bool>? callGateSubscriber = field_24;
-				return callGateSubscriber != null && callGateSubscriber.InvokeFunc() && (field_25?.InvokeFunc(valueOrDefault, arg2: true) ?? false);
+				return StartHuntPoint(field_241, HuntGoal.Landing, arg3);
 			});
 			if (flag)
 			{
@@ -6363,20 +6354,20 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 		}
 		if (!flag)
 		{
-			PrintEcho("A怪導航失敗: vnavmesh未就緒或無法規劃路徑");
+			PrintEcho("A怪導航失敗: " + NavigationName + " 未就緒或無法規劃路徑");
 			return;
 		}
 		PrintEcho("導航已開始(前往A怪落點)");
 		for (int i = 0; i < 240; i++)
 		{
 			await Task.Delay(500, arg3);
-			Vector3? vector = await Framework.RunOnFrameworkThread((Func<Vector3?>)GetLocalPlayerPosition);
-			if (!vector.HasValue || Method_197(vector.Value, field_241) >= 3f)
+			Vector3? vector = await Framework.RunOnFrameworkThread(() => NavigationPosition(arg3));
+			if (!vector.HasValue || Method_197(vector.Value, field_241) >= 3f || (arg1 && !HuntFlight.AtHeight(useMtr, vector.Value, field_241)))
 			{
 				continue;
 			}
-			await SendNavigationCommand("/vnav stop", arg3);
-			string text = await Framework.RunOnFrameworkThread((Func<string>)Method_3);
+			await StopHuntPath(arg3);
+			string text = await Framework.RunOnFrameworkThread(() => { arg3.ThrowIfCancellationRequested(); return Method_3(); });
 			if (!string.IsNullOrEmpty(text))
 			{
 				PrintEcho("已選中A怪: " + text);
@@ -6403,12 +6394,6 @@ public sealed partial class AutomaticHunting : IDalamudPlugin, IDisposable
 			return;
 		}
 		PrintEcho("120秒未到達A怪落點，導航結束");
-	}
-
-	private Task Method_195()
-	{
-		Method_179("/vnav stop");
-		return Task.CompletedTask;
 	}
 
 	private void Method_196(RecoveredType_8 arg0, CancellationTokenSource arg1)

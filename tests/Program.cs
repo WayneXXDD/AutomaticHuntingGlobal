@@ -344,3 +344,7 @@ for (int step = 0; step <= 600; ++step)
     Check(Report(step / 10f, 1000 + elapsed, combat, map: sameReportMap ? 20u : 21u) == expected, "leader boundaries");
 }
 Console.WriteLine("Passed " + assertions + " assertions including leader corrections, clock, combat and map isolation.");
+
+var previous = assertions;
+await HuntFlightTests.Run(Check);
+Console.WriteLine($"Passed {assertions - previous} MTR flight assertions, {assertions} total.");

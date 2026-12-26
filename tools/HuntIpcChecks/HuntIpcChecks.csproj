@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows7.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(DALAMUD_LIB_PATH)</DalamudLibPath>
+    <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(APPDATA)/XIVLauncher/addon/Hooks/dev</DalamudLibPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Dalamud" HintPath="$(DalamudLibPath)/Dalamud.dll" />
+    <Compile Include="../../src/AutomaticHunting/HuntMappingIpc.cs" Link="HuntMappingIpc.cs" />
+    <Compile Include="../../src/AutomaticHunting/HuntFlight.cs" Link="HuntFlight.cs" />
+    <Compile Include="../../src/AutomaticHunting/NavigationPreference.cs" Link="NavigationPreference.cs" />
+  </ItemGroup>
+</Project>

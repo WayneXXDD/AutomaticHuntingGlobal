@@ -35,7 +35,8 @@ public static class Diagnostics
 		stringBuilder.AppendLine();
 		stringBuilder.AppendLine("--- 前置插件 ---");
 		stringBuilder.Append("Lifestream: ").AppendLine(AutomaticHunting.IsPluginLoaded("Lifestream") ? "已載入" : "未載入");
-		stringBuilder.Append("vnavmesh: ").AppendLine(AutomaticHunting.IsPluginLoaded("vnavmesh") ? "已載入" : "未載入");
+		stringBuilder.Append("尋路設定: ").AppendLine(config.NavigationProvider.ToString());
+		stringBuilder.Append("尋路插件: ").Append(AutomaticHunting.NavigationName).AppendLine(AutomaticHunting.NavigationAvailable ? " (可用)" : " (未就緒)");
 		stringBuilder.Append("BossModReborn: ").AppendLine(arg0.IsBmrLoaded() ? "已載入" : "未載入");
 		stringBuilder.AppendLine();
 		stringBuilder.AppendLine("--- 目前狀態 ---");

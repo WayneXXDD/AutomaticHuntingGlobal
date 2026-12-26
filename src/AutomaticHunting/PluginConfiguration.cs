@@ -263,6 +263,8 @@ public sealed class PluginConfiguration : IPluginConfiguration
 		}
 	}
 
+	public NavigationPreference NavigationProvider { get; set; } = NavigationPreference.Auto;
+
 	public bool AutoTeleportToFlag { get; set; } = true;
 
 	public float AMarkSearchRadius { get; set; } = AMarkSearchPolicy.DefaultRadius;

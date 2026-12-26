@@ -9,6 +9,8 @@ namespace AutomaticHunting.UI.Pages;
 
 public sealed class FollowPage : SettingsPage
 {
+	private static readonly string[] NavigationOptions = { "自動 (優先 MTR)", "MappingTheRealm 2.0", "vnavmesh" };
+
 	private readonly UiLeaderPicker field_891 = new UiLeaderPicker();
 
 	private DateTime field_892 = DateTime.MinValue;
@@ -96,7 +98,8 @@ public sealed class FollowPage : SettingsPage
 	private void Method_913()
 	{
 		UiSection.Header("導航與戰鬥");
-		UiForm.BeginMeasured("##followNav", "自動傳送", "A 怪搜尋半徑", "飛行導航", "設定 地圖標記", "目標上空落地", "自動 BMR AI");
+		UiForm.BeginMeasured("##followNav", "尋路插件", "自動傳送", "A 怪搜尋半徑", "飛行導航", "設定 地圖標記", "目標上空落地", "自動 BMR AI");
+		DrawNavigationSelection();
 		UiForm.Row("自動傳送", "開啟：依標點選擇水晶傳送後導航。關閉：不主動傳送；同圖仍自動飛行，跨圖標點等待隊伍或手動傳送抵達後再導航，並略過自動切線");
 		Method_914("##AutoTeleportToFlag", Config.AutoTeleportToFlag, (bool value) =>
 		{
@@ -109,7 +112,7 @@ public sealed class FollowPage : SettingsPage
 			Config.AMarkSearchRadius = AMarkSearchPolicy.NormalizeRadius(value);
 			Save();
 		}, AMarkSearchPolicy.MinimumRadius, AMarkSearchPolicy.MaximumRadius, "%.0fm", AMarkSearchPolicy.DefaultRadius);
-		UiForm.Row("飛行導航", "使用飛行坐騎導航；關閉則使用陸上移動");
+		UiForm.Row("飛行導航", "MTR 開啟時使用飛行，關閉時走地面。vnavmesh 沿用原本的飛行方式。");
 		Method_914("##UseFlight", Config.UseFlightNavigation, (bool arg0) =>
 		{
 			Config.UseFlightNavigation = arg0;
@@ -134,6 +137,35 @@ public sealed class FollowPage : SettingsPage
 			Save();
 		}, Config.AutoBmrAi ? "僅在野外生效" : "全域性生效");
 		UiForm.End();
+	}
+
+	private void DrawNavigationSelection()
+	{
+		UiForm.Row("尋路插件", "自動模式優先選擇 MappingTheRealm 2.0，其次是 vnavmesh。指定插件後只使用該插件。");
+		bool locked = Config.Enabled || AutomaticHunting.NavigationBusy;
+		int index = Config.NavigationProvider switch
+		{
+			NavigationPreference.MappingTheRealm => 1,
+			NavigationPreference.Vnavmesh => 2,
+			_ => 0
+		};
+		if (locked) ImGui.BeginDisabled();
+		try
+		{
+			if (UiCombo.Draw("##NavigationProvider", NavigationOptions[index], NavigationOptions, out string selected) && !locked)
+			{
+				Config.NavigationProvider = selected == NavigationOptions[1] ? NavigationPreference.MappingTheRealm
+					: selected == NavigationOptions[2] ? NavigationPreference.Vnavmesh
+					: NavigationPreference.Auto;
+				Save();
+			}
+		}
+		finally
+		{
+			if (locked) ImGui.EndDisabled();
+		}
+		UiBadge.NavigationStatus();
+		if (locked) TraditionalText.TextWrapped("請先關閉自動狩獵，等導航停止後再切換。");
 	}
 
 	private static void Method_914(string arg0, bool arg1, Action<bool> arg2, string arg3)
@@ -225,7 +257,7 @@ public sealed class FollowPage : SettingsPage
 			Vector2 value = new Vector2(ImGui.GetContentRegionAvail().X, Theme.ControlHeight);
 			if (arg0 == 0)
 			{
-				if (UiButton.Draw("檢查 國際服 前置", UiVariant.Brand, value, "檢查 Lifestream 和 vnavmesh 的載入狀態"))
+				if (UiButton.Draw("檢查前置插件", UiVariant.Brand, value, "檢查 Lifestream 及目前的尋路插件"))
 				{
 					Plugin.LoadDrPresets();
 				}
@@ -357,7 +389,7 @@ public sealed class FollowPage : SettingsPage
 		Vector2 value = new Vector2(ImGui.GetContentRegionAvail().X, Theme.ControlHeight);
 		if (arg0 == 0)
 		{
-			if (UiButton.Draw("檢查 國際服 前置", UiVariant.Brand, value, "檢查 Lifestream 和 vnavmesh 的載入狀態"))
+			if (UiButton.Draw("檢查前置插件", UiVariant.Brand, value, "檢查 Lifestream 及目前的尋路插件"))
 			{
 				Plugin.LoadDrPresets();
 			}

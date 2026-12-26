@@ -31,8 +31,6 @@ public sealed class OnboardingWindow : Window
 
 	private bool field_693;
 
-	private bool field_694;
-
 	private bool field_695;
 
 	public OnboardingWindow(AutomaticHunting arg0)
@@ -175,20 +173,20 @@ public sealed class OnboardingWindow : Window
 		{
 			field_692 = time;
 			field_693 = AutomaticHunting.IsPluginLoaded("Lifestream");
-			field_694 = AutomaticHunting.IsPluginLoaded("vnavmesh");
 			field_695 = field_687.IsBmrLoaded();
 		}
-		TraditionalText.TextUnformatted("以下插件是自動狩獵的執行前提，每 2 秒自動複查一次：");
+		TraditionalText.TextWrapped("需要 Lifestream 和一個尋路插件，可選 MappingTheRealm 2.0 或 vnavmesh。");
 		ImGui.Dummy(new Vector2(1f, 6f * uiScale));
-		UiForm.Begin("##onboardDeps");
+		UiForm.BeginMeasured("##onboardDeps", "Lifestream", "尋路插件", "BossModReborn");
 		Method_745("Lifestream", field_693, arg2: true);
-		Method_745("vnavmesh", field_694, arg2: true);
+		UiForm.Row("尋路插件");
+		UiBadge.NavigationStatus();
 		Method_745("BossModReborn", field_695, arg2: false);
 		UiForm.End();
-		if (!field_693 || !field_694)
+		if (!field_693 || !AutomaticHunting.NavigationAvailable)
 		{
 			ImGui.Dummy(new Vector2(1f, 4f * uiScale));
-			UiBanner.Show("前置插件尚未就緒", "可以先繼續完成設定；插件會在前置就緒後自動恢復可用（相關功能在缺失時會單獨報錯）。", Theme.StatusWarning);
+			UiBanner.Show("前置插件尚未就緒", "可先完成設定，再到「跟車」選擇尋路插件。", Theme.StatusWarning);
 		}
 		else
 		{
@@ -266,7 +264,7 @@ public sealed class OnboardingWindow : Window
 		UiForm.Row("免責宣告");
 		TraditionalText.TextUnformatted(field_687.Config.DisclaimerAccepted ? "已同意" : "未同意（插件保持受限）");
 		UiForm.Row("前置插件");
-		TraditionalText.TextUnformatted((field_693 && field_694) ? "已就緒" : "未就緒（功能會降級）");
+		TraditionalText.TextUnformatted((field_693 && AutomaticHunting.NavigationAvailable) ? "已就緒" : "未就緒（功能會降級）");
 		UiForm.Row("車頭");
 		TraditionalText.TextUnformatted(string.IsNullOrWhiteSpace(field_687.Config.LeaderName) ? "未設定（可稍後設定）" : field_687.Config.LeaderName);
 		UiForm.End();

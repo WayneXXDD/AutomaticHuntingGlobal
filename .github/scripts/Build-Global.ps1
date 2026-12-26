@@ -18,6 +18,8 @@ Invoke-WebRequest -Uri 'https://goatcorp.github.io/dalamud-distrib/stg/latest.zi
 Expand-Archive -LiteralPath $dalamudZip -DestinationPath $dalamudRoot
 $dalamud = Get-ChildItem -LiteralPath $dalamudRoot -Filter Dalamud.dll -Recurse -File | Select-Object -First 1
 if (-not $dalamud -or [Reflection.AssemblyName]::GetAssemblyName($dalamud.FullName).Version.Major -ne 15) { throw 'Expected Global Dalamud API 15.' }
+dotnet run --project tools/HuntIpcChecks/HuntIpcChecks.csproj -c Release "-p:DalamudLibPath=$($dalamud.Directory.FullName)/"
+if ($LASTEXITCODE -ne 0) { throw 'MTR IPC checks failed.' }
 dotnet build src/AutomaticHunting.csproj -c Release "-p:DalamudLibPath=$($dalamud.Directory.FullName)/" -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Global plugin build failed.' }
 $binary = Join-Path $env:GITHUB_WORKSPACE 'src/bin/Release/net10.0-windows7.0'

@@ -48,6 +48,14 @@ public static class UiBadge
 		Dot("●", arg0, arg1);
 	}
 
+	public static void NavigationStatus()
+	{
+		if (AutomaticHunting.NavigationAvailable)
+			Dot("+", AutomaticHunting.NavigationName, Theme.StatusSuccess);
+		else
+			Dot("x", AutomaticHunting.NavigationName + " 未就緒", Theme.StatusDanger);
+	}
+
 	public static void Dot(string arg0, string arg1, Vector4 arg2)
 	{
 		ImGui.AlignTextToFramePadding();

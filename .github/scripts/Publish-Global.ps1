@@ -8,6 +8,8 @@ $notesPath = Join-Path $env:RUNNER_TEMP 'automatic-hunting-release.md'
 @'
 繁體中文介面的國際服狩獵跟車插件。
 
+2.5.1.0 新增 MappingTheRealm 2.0 尋路。自動模式優先使用 MTR，也可指定使用 MTR 或 vnavmesh。支援跟車、手動標點、車頭改點、跨圖抵達後重新尋路與 A 怪落地、S 怪懸停。
+
 2.5.0.3 修正車頭改點被忽略的問題。同圖 60 秒內只過濾距離不足 5m 的重複標點，忽略訊息不再延長計時。附近改點從目前位置重新尋路，保留 A 怪戰鬥保護，跨圖分開判斷。
 
 2.5.0.2 新增插件總開關：小浮窗（含精簡模式）與設定視窗標題列均顯示「啟動插件／關閉插件」。每次載入與登出後先關閉，其他設定保留。關閉時停止跟車、清除待執行的標點，取消延遲切線與導航；再次啟動不會恢復舊工作。完成首次設定後也不會直接開始跟車。關閉時一併取消尚未完成的招募操作；清空設定也使用相同停止流程。
@@ -27,7 +29,7 @@ $notesPath = Join-Path $env:RUNNER_TEMP 'automatic-hunting-release.md'
 - 設定介面、狀態訊息、提示與說明統一為繁體中文。
 - 加入地圖、怪物和坐騎名稱的繁體中文顯示譯文；遊戲辨識與儲存的原始名稱保持不變。
 - 隨插件附上 Noto 繁體中文字型，並檢查全部內建文字所需的字元。
-- 保留原作者 SFY 署名，以及 vnavmesh 導航與 Lifestream 跨服／分流功能。
+- 保留原作者 SFY 署名，以及 MappingTheRealm 2.0、vnavmesh 導航與 Lifestream 跨服／分流功能。
 
 此版本以測試版提供；已通過編譯、自動檢查與字型涵蓋檢查，仍需遊戲內實測。
 '@ | Set-Content -LiteralPath $notesPath -Encoding utf8

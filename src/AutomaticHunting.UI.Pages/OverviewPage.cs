@@ -102,10 +102,11 @@ public sealed class OverviewPage : SettingsPage
 
 	private void Method_933()
 	{
-		UiSection.Header("前置插件", "Lifestream / vnavmesh 必需");
-		UiForm.BeginMeasured("##overviewDeps", "Lifestream", "vnavmesh", "BossModReborn");
+		UiSection.Header("前置插件", "需要 Lifestream 及一個尋路插件");
+		UiForm.BeginMeasured("##overviewDeps", "Lifestream", "尋路插件", "BossModReborn");
 		Method_934("Lifestream", AutomaticHunting.IsPluginLoaded("Lifestream"), arg2: true);
-		Method_934("vnavmesh", AutomaticHunting.IsPluginLoaded("vnavmesh"), arg2: true);
+		UiForm.Row("尋路插件", "可在「跟車」的「導航與戰鬥」切換尋路插件。");
+		UiBadge.NavigationStatus();
 		Method_934("BossModReborn", Plugin.IsBmrLoaded(), arg2: false);
 		UiForm.End();
 	}

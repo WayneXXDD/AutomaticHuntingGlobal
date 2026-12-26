@@ -21,9 +21,9 @@ public static class UiState
 		{
 			return (Text: "已關閉", Glyph: "□", Color: Theme.StatusIdle);
 		}
-		if (!AutomaticHunting.IsPluginLoaded("Lifestream") || !AutomaticHunting.IsPluginLoaded("vnavmesh"))
+		if (!AutomaticHunting.IsPluginLoaded("Lifestream") || !AutomaticHunting.NavigationAvailable)
 		{
-			return (Text: "前置缺失", Glyph: "x", Color: Theme.StatusDanger);
+			return (Text: "前置未就緒", Glyph: "x", Color: Theme.StatusDanger);
 		}
 		if (AutomaticHunting.Condition[ConditionFlag.InCombat])
 		{
